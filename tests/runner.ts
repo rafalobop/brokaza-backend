@@ -50,6 +50,8 @@ import './profileValidation.test';
 import './promptSafety.test';
 import './propertyMatchWebhook.test';
 import './rateLimit.test';
+import './clientIp.test';
+import './magicLinkRateLimit.test';
 import './realtimeHub.test';
 import './reengagement.test';
 import './routes/adminPanel.route.test';

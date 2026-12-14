@@ -3,7 +3,7 @@ import { supabase } from '../services/supabase';
 import { config } from '../config/env';
 import { logger } from '../services/logger';
 import { withTimeout } from '../utils/withTimeout';
-import { getClientIp } from '../utils/clientIp';
+import { getClientIp, parseForwardedFor } from '../utils/clientIp';
 import { clearCachedSession } from '../middleware/tenantAuth';
 import { sendMagicLinkEmail } from '../services/notifier-email';
 
@@ -34,7 +34,9 @@ export async function getSession(req: express.Request, res: express.Response) {
 export async function requestMagicLink(req: express.Request, res: express.Response) {
   const ip = getClientIp(req);
   const { email } = req.body;
-  logger.info({ ip, email }, '[AUTH] Solicitud de magic link recibida');
+  // `xffHops`: largo de la cadena X-Forwarded-For que llegó (solo el número, no las IPs) — es el
+  // dato para calibrar TRUSTED_PROXY_HOPS en producción (ver utils/clientIp.ts).
+  logger.info({ ip, email, xffHops: parseForwardedFor(req).length }, '[AUTH] Solicitud de magic link recibida');
 
   if (!email || !String(email).includes('@')) {
     logger.warn({ ip, email }, '[AUTH] Email inválido en solicitud de magic link');
