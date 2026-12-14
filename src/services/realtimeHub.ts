@@ -10,6 +10,7 @@ import { WebSocketServer } from 'ws';
 import type { Server as HttpServer, IncomingMessage } from 'http';
 import { supabase as serviceRoleSupabase } from './supabase';
 import { logger } from './logger';
+import { resolveEffectiveTenantId } from '../middleware/tenantAuth';
 
 export type GetUserFn = (token: string) => Promise<{ data: { user: { id: string } | null }; error: any }>;
 
@@ -135,7 +136,19 @@ function extractSessionToken(cookieHeader: string | undefined): string | null {
  * JWT propio de tenant en el upgrade request, así que se valida contra Supabase Auth igual que
  * cualquier request REST autenticado.
  */
-export function initRealtimeHub(server: HttpServer, getUser: GetUserFn = (token) => serviceRoleSupabase.auth.getUser(token)): WebSocketServer {
+export type ResolveTenantIdFn = (actorId: string) => Promise<string>;
+
+// El socket se registra bajo el "scope efectivo de agencia" (mismo resolver que
+// tenantAuthMiddleware, KAN-306), NO bajo el user.id crudo: todos los broadcasts
+// (broadcastMatchCountChanged/broadcastUploadStatus) se emiten con el tenant_id de los datos, que
+// para una agencia es el id del DUEÑO. Registrando por user.id, un colaborador nunca recibía los
+// avisos en vivo de matches ni el progreso de las subidas de su agencia — solo se enteraba en el
+// próximo poll. `resolveTenantId` es inyectable para los tests (sin red real).
+export function initRealtimeHub(
+  server: HttpServer,
+  getUser: GetUserFn = (token) => serviceRoleSupabase.auth.getUser(token),
+  resolveTenantId: ResolveTenantIdFn = resolveEffectiveTenantId
+): WebSocketServer {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', async (socket: WebSocket, req: IncomingMessage) => {
@@ -152,7 +165,7 @@ export function initRealtimeHub(server: HttpServer, getUser: GetUserFn = (token)
         socket.close(4401, 'Sesión inválida o expirada.');
         return;
       }
-      tenantId = data.user.id;
+      tenantId = await resolveTenantId(data.user.id);
     } catch (err: any) {
       logger.error({ error: err.message || err }, '[REALTIME] Error al autenticar la conexión WS.');
       socket.close(1011, 'Error interno.');

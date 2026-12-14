@@ -39,7 +39,7 @@ export function clearCachedSession(token: string) {
 // `agency_owner_id` sin mirar `collaborator_status`, un colaborador "revocado" seguiría viendo
 // la cartera compartida igual que uno activo. `current_agency_owner_id()` (RLS) tiene el mismo
 // chequeo, como defensa en profundidad.
-async function resolveEffectiveTenantId(actorId: string): Promise<string> {
+export async function resolveEffectiveTenantId(actorId: string): Promise<string> {
   try {
     const { data: profile, error } = await supabase
       .from('profiles')
