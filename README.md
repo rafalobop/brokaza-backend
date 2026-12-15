@@ -172,7 +172,7 @@ por diseño). Levanta en `http://localhost:3000` por default.
 Copiá `.env.example` a `.env`. Variables requeridas (sin default, el arranque falla si faltan):
 
 - `GEMINI_API_KEY`
-- `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, `SUPABASE_JWT_SECRET`
+- `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`
 - `INTERNAL_WEBHOOK_SECRET` — secreto de `POST /internal/property-match-check`, llamado por un trigger de Postgres
 - `SENDER_API_KEY` (Resend) — el magic link (login de tenant y admin) se manda por acá, sin esto nadie puede loguearse
 - `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`: claves del protocolo Web Push (`src/services/webPush.ts`). Generalas con:

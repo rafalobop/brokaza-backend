@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import jwt from 'jsonwebtoken';
 import {
-  generateTenantToken,
   getTenantClient,
   supabase,
   TENANT_CLIENT_CACHE_TTL_MS,
@@ -11,7 +9,13 @@ import {
   __expireTenantClientForTests,
   __sweepTenantClientsCacheForTests
 } from '../src/services/supabase';
-import { config } from '../src/config/env';
+
+// getTenantClient no interpreta el token (solo lo manda como Bearer a PostgREST): para probar la
+// caché alcanza con un string opaco distinto por caso. En producción es el access_token de
+// Supabase Auth del agente (ver tenantSession.ts).
+function fakeAccessToken(label: string): string {
+  return `test-access-token-${label}`;
+}
 
 // KAN-139: guard de compilación (nunca se invoca en runtime) — si alguien rompe el wiring de
 // `TypedSupabaseClient`/`Database` (ej. cambia `supabase.ts` para volver a un cliente sin tipar),
@@ -22,31 +26,20 @@ function _typeCheckOnly_typedSupabaseClientSelectsRealColumns(client: TypedSupab
 }
 void _typeCheckOnly_typedSupabaseClientSelectsRealColumns;
 
-test('Supabase Service - Debería exportar funciones de generación de JWT y cliente', () => {
-  assert.strictEqual(typeof generateTenantToken, 'function', 'generateTenantToken debe ser una función.');
+test('Supabase Service - Debería exportar el cliente por tenant', () => {
   assert.strictEqual(typeof getTenantClient, 'function', 'getTenantClient debe ser una función.');
 });
 
 test('Supabase Service (KAN-139) - supabase/getTenantClient siguen exponiendo la API real del SDK (from/select) tras tipar con Database', () => {
   assert.strictEqual(typeof supabase.from, 'function', 'El cliente tipado debe seguir exponiendo .from() en runtime (los tipos no cambian el JS emitido).');
-  const token = generateTenantToken('77777777-7777-7777-7777-777777777777', 'session-typed');
+  const token = fakeAccessToken('session-typed');
   const tenantClient = getTenantClient(token);
   assert.strictEqual(typeof tenantClient.from, 'function');
 });
 
-test('Supabase Service - generateTenantToken (KAN-63) firma un JWT válido para RLS con role=authenticated y sub=tenantId', () => {
-  const tenantId = '11111111-1111-1111-1111-111111111111';
-  const token = generateTenantToken(tenantId, 'test-session-token');
-  const decoded: any = jwt.verify(token, config.supabaseJwtSecret);
-
-  assert.strictEqual(decoded.sub, tenantId, 'El claim "sub" debe ser el tenantId (lo que auth.uid() lee en las policies de RLS).');
-  assert.strictEqual(decoded.role, 'authenticated', 'El claim "role" debe ser "authenticated" para que RLS trate al cliente como logueado.');
-  assert.strictEqual(decoded.aud, 'authenticated');
-});
-
 test('Supabase Service - getTenantClient (KAN-63, patrón Tenant Context) cachea por token y crea clientes distintos para tenants distintos', () => {
-  const tokenA = generateTenantToken('22222222-2222-2222-2222-222222222222', 'session-a');
-  const tokenB = generateTenantToken('33333333-3333-3333-3333-333333333333', 'session-b');
+  const tokenA = fakeAccessToken('session-a');
+  const tokenB = fakeAccessToken('session-b');
 
   const clientA1 = getTenantClient(tokenA);
   const clientA2 = getTenantClient(tokenA);
@@ -61,7 +54,7 @@ test('Supabase Service - getTenantClient (KAN-123) el TTL de la caché es de 30 
 });
 
 test('Supabase Service - getTenantClient (KAN-123) una entrada vencida se recrea en vez de reutilizarse', () => {
-  const token = generateTenantToken('44444444-4444-4444-4444-444444444444', 'session-ttl');
+  const token = fakeAccessToken('session-ttl');
 
   const client1 = getTenantClient(token);
   __expireTenantClientForTests(token);
@@ -71,7 +64,7 @@ test('Supabase Service - getTenantClient (KAN-123) una entrada vencida se recrea
 });
 
 test('Supabase Service - getTenantClient (KAN-123) el barrido periódico purga entradas vencidas sin esperar a que se vuelvan a pedir', () => {
-  const token = generateTenantToken('55555555-5555-5555-5555-555555555555', 'session-sweep');
+  const token = fakeAccessToken('session-sweep');
 
   getTenantClient(token);
   const sizeBeforeExpiry = __getTenantClientCacheSizeForTests();
@@ -85,7 +78,7 @@ test('Supabase Service - getTenantClient (KAN-123) el barrido periódico purga e
 });
 
 test('Supabase Service - getTenantClient (KAN-123) el barrido no rompe con la caché vacía ni con entradas todavía vigentes', () => {
-  const token = generateTenantToken('66666666-6666-6666-6666-666666666666', 'session-vigente');
+  const token = fakeAccessToken('session-vigente');
   const client = getTenantClient(token);
 
   assert.doesNotThrow(() => __sweepTenantClientsCacheForTests(), 'El barrido no debe lanzar excepciones.');

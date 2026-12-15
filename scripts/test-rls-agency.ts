@@ -11,7 +11,8 @@
 // - C (sin relación) no ve nada de la cartera de A (aislamiento entre agencias intacto).
 // - Al revocar a B (agency_owner_id = null), pierde acceso a la cartera de A inmediatamente.
 
-import { generateTenantToken, getTenantClient, supabase } from '../src/services/supabase';
+import { getTenantClient, supabase } from '../src/services/supabase';
+import { signInTestUser } from './utils/testSession';
 import { randomUUID } from 'crypto';
 import { assertDevOnly } from './utils/devOnlyGuard';
 
@@ -65,16 +66,16 @@ async function runAgencyRlsTest() {
   const unrelatedCId = await createTestProfile('unrelated-c');
   console.log(`[TEST] A: ${ownerAId} | B: ${collaboratorBId} | C: ${unrelatedCId}`);
 
-  const tokenA = generateTenantToken(ownerAId, 'rls-agency-test-session-a');
-  const tokenB = generateTenantToken(collaboratorBId, 'rls-agency-test-session-b');
-  const tokenC = generateTenantToken(unrelatedCId, 'rls-agency-test-session-c');
-  const clientA = getTenantClient(tokenA);
-  const clientB = getTenantClient(tokenB);
-  const clientC = getTenantClient(tokenC);
-
   let propId = '';
 
   try {
+    const tokenA = await signInTestUser(ownerAId);
+    const tokenB = await signInTestUser(collaboratorBId);
+    const tokenC = await signInTestUser(unrelatedCId);
+    const clientA = getTenantClient(tokenA);
+    const clientB = getTenantClient(tokenB);
+    const clientC = getTenantClient(tokenC);
+
     console.log('\n[TEST] properties: A inserta una propiedad propia...');
     propId = randomUUID();
     const { error: insertErrA } = await clientA.from('properties').insert({

@@ -90,7 +90,6 @@ jobs:
           SUPABASE_URL: https://example.supabase.co
           SUPABASE_SERVICE_ROLE_KEY: dummy-ci-service-role-key
           SUPABASE_ANON_KEY: dummy-ci-anon-key
-          SUPABASE_JWT_SECRET: dummy-ci-jwt-secret
           INTERNAL_WEBHOOK_SECRET: dummy-ci-webhook-secret
           VAPID_PUBLIC_KEY: BDF5oylZ3ZVC_QqKnD_8FI5tl5vuJ8HLdzts6bhAdii7CeD4Ba_fFWsKhu3AtrQhPwe_Tp-A219FUGMXK5eSCnI
           VAPID_PRIVATE_KEY: JHfSSmRxLMD9TP5ocnc0iNvBr7AyZrVnYtezXejOVa0
