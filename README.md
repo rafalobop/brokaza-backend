@@ -173,7 +173,7 @@ Copiá `.env.example` a `.env`. Variables requeridas (sin default, el arranque f
 
 - `GEMINI_API_KEY`
 - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, `SUPABASE_JWT_SECRET`
-- `INTERNAL_WEBHOOK_SECRET` — secreto de `POST /internal/property-match-check`, llamado por un trigger de Postgres. Para rotarlo sin perder avisos: [`docs/RUNBOOK.md`](docs/RUNBOOK.md#4-rotación-del-secreto-del-webhook-interno-sin-corte) (sección 4) (`INTERNAL_WEBHOOK_SECRET_PREVIOUS`, opcional)
+- `INTERNAL_WEBHOOK_SECRET` — secreto de `POST /internal/property-match-check`, llamado por un trigger de Postgres.
 - `SENDER_API_KEY` (Resend) — el magic link (login de tenant y admin) se manda por acá, sin esto nadie puede loguearse
 - `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`: claves del protocolo Web Push (`src/services/webPush.ts`). Generalas con:
   ```
@@ -247,7 +247,7 @@ del CCIT usado para validar la matrícula).
 
 ## Otros documentos
 
-- `docs/RUNBOOK.md` — observabilidad y alertas de errores en producción (healthcheck, Sentry).
+- `docs/RUNBOOK.md` — observabilidad y alertas de errores en producción (healthcheck, Sentry) y rotación sin corte del secreto del webhook interno (`INTERNAL_WEBHOOK_SECRET_PREVIOUS`, sección 4).
 - `docs/rate-limit-backends.md` — por qué el rate limiting distribuido usa Postgres y no Redis.
 - `docs/rls-deny-all-tables-README.md` — por qué `licensed_agents` y la familia `neighborhood_*` tienen RLS habilitado sin policies (intencional, solo acceso service-role).
 - `docs/model-selection.md` — comparativa de modelos LLM (accuracy × costo × latencia) y la justificación con datos de por qué `gemini-2.5-flash-lite` es el primario y `gpt-4o-mini` el fallback.
