@@ -17,3 +17,20 @@ export function isValidInternalWebhookSecret(headerValue: unknown, expectedSecre
 
   return timingSafeEqual(provided, expected);
 }
+
+export type InternalWebhookSecretMatch = 'current' | 'previous' | null;
+
+// Rotación sin corte del secreto: durante el cambio se aceptan el actual y el anterior (ver
+// INTERNAL_WEBHOOK_SECRET_PREVIOUS en config/env.ts). Se comparan SIEMPRE los dos (sin cortocircuito)
+// para que el tiempo de respuesta no dependa de cuál coincidió.
+export function matchInternalWebhookSecret(
+  headerValue: unknown,
+  currentSecret: string,
+  previousSecret: string | null
+): InternalWebhookSecretMatch {
+  const isCurrent = isValidInternalWebhookSecret(headerValue, currentSecret);
+  const isPrevious = previousSecret ? isValidInternalWebhookSecret(headerValue, previousSecret) : false;
+  if (isCurrent) return 'current';
+  if (isPrevious) return 'previous';
+  return null;
+}

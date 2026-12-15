@@ -33,6 +33,7 @@ export interface Config {
   propertiesRateLimitMax: number;
   propertiesRateLimitWindowMs: number;
   internalWebhookSecret: string;
+  internalWebhookSecretPrevious: string | null;
   adminHost?: string;
   adminAppUrl?: string;
   metricsRateLimitMax: number;
@@ -134,6 +135,13 @@ export function validateConfig(): Config {
   // quedaría abierto a cualquiera que adivine la URL. El mismo valor debe estar guardado en
   // Supabase Vault (secret 'internal_webhook_secret'), leído por la función del trigger.
   const internalWebhookSecret = cleanEnvVar(process.env.INTERNAL_WEBHOOK_SECRET);
+  // Rotación sin corte: mientras dura el cambio, el endpoint acepta también el secreto anterior
+  // (el trigger lo sigue mandando hasta que se actualiza Vault). Opcional; vacío o igual al actual
+  // = deshabilitado. Ver docs/RUNBOOK.md, sección 4.
+  const rawInternalWebhookSecretPrevious = cleanEnvVar(process.env.INTERNAL_WEBHOOK_SECRET_PREVIOUS);
+  const internalWebhookSecretPrevious = rawInternalWebhookSecretPrevious && rawInternalWebhookSecretPrevious !== internalWebhookSecret
+    ? rawInternalWebhookSecretPrevious
+    : null;
   // Panel admin (app.admin.brokaza.com): mismo proceso Express que el resto de la app, pero
   // solo se sirve el adminRouter cuando el Host de la request coincide con esta variable. Sin
   // ADMIN_HOST seteada, el panel admin queda completamente deshabilitado (útil en local/dev).
@@ -287,6 +295,7 @@ export function validateConfig(): Config {
     propertiesRateLimitMax,
     propertiesRateLimitWindowMs,
     internalWebhookSecret,
+    internalWebhookSecretPrevious,
     adminHost,
     adminAppUrl,
     metricsRateLimitMax,

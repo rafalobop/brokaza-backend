@@ -247,7 +247,7 @@ del CCIT usado para validar la matrícula).
 
 ## Otros documentos
 
-- `docs/RUNBOOK.md` — observabilidad y alertas de errores en producción (healthcheck, Sentry).
+- `docs/RUNBOOK.md` — observabilidad y alertas de errores en producción (healthcheck, Sentry) y rotación sin corte del secreto del webhook interno (`INTERNAL_WEBHOOK_SECRET_PREVIOUS`, sección 4).
 - `docs/rate-limit-backends.md` — por qué el rate limiting distribuido usa Postgres y no Redis.
 - `docs/rls-deny-all-tables-README.md` — por qué `licensed_agents` y la familia `neighborhood_*` tienen RLS habilitado sin policies (intencional, solo acceso service-role).
 - `docs/model-selection.md` — comparativa de modelos LLM (accuracy × costo × latencia) y la justificación con datos de por qué `gemini-2.5-flash-lite` es el primario y `gpt-4o-mini` el fallback.

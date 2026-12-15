@@ -108,3 +108,67 @@ contexto adicional que manda a Sentry los mismos campos de PII que ya redacta Pi
 **Resumen periódico de Sentry (leve):** revisión de rutina, no requiere acción inmediata — sirve para
 detectar patrones (ej. un rate limit que se excede sistemáticamente, señal de que el límite está mal
 calibrado, no de un ataque puntual).
+
+## 4. Rotación del secreto del webhook interno (sin corte)
+
+`POST /internal/property-match-check` lo llama el trigger de Postgres `notify_property_uploaded`
+(vía `pg_net`) cada vez que entra una propiedad, con el header `x-internal-secret`. El mismo
+secreto vive en dos lugares:
+
+| Dónde | Nombre |
+|---|---|
+| Railway (backend) | `INTERNAL_WEBHOOK_SECRET` |
+| Supabase Vault (lo lee el trigger) | `internal_webhook_secret` |
+
+`pg_net` no reintenta: si los dos valores no coinciden, el backend responde 401 y ese aviso de
+match se pierde. Por eso la rotación usa una ventana en la que el backend acepta los dos
+secretos (`INTERNAL_WEBHOOK_SECRET_PREVIOUS`).
+
+### Cuándo rotar
+
+- Si el secreto pudo quedar expuesto (repo, logs, capturas, una persona que deja el equipo).
+- Como rutina, una vez por año.
+
+### Pasos
+
+1. **Generar el secreto nuevo** en tu máquina (no lo pegues en chats ni tickets):
+
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+
+2. **Railway (producción), en un solo deploy:**
+   - `INTERNAL_WEBHOOK_SECRET_PREVIOUS` = el valor **actual** de `INTERNAL_WEBHOOK_SECRET`.
+   - `INTERNAL_WEBHOOK_SECRET` = el secreto **nuevo**.
+
+   Desde acá el backend acepta los dos. En los logs vas a ver
+   `Llamada autenticada con el secreto ANTERIOR` mientras Vault siga con el viejo: es esperado.
+
+3. **Supabase → SQL Editor**, actualizar Vault con el secreto nuevo:
+
+   ```sql
+   select vault.update_secret(
+     (select id from vault.secrets where name = 'internal_webhook_secret'),
+     '<SECRETO_NUEVO>'
+   );
+   ```
+
+4. **Verificar.** Cargá o editá una propiedad de prueba y revisá:
+   - En los logs del backend ya **no** aparece el aviso del secreto anterior.
+   - En Supabase, las respuestas recientes del webhook son 200:
+
+     ```sql
+     select created, status_code
+     from net._http_response
+     order by created desc
+     limit 10;
+     ```
+
+5. **Cerrar la ventana:** borrar `INTERNAL_WEBHOOK_SECRET_PREVIOUS` de Railway. Desde ese deploy el
+   secreto viejo deja de servir.
+
+### Si algo sale mal
+
+Mientras `INTERNAL_WEBHOOK_SECRET_PREVIOUS` esté seteado no se pierde ningún aviso: basta con
+volver Vault al valor anterior o corregir Railway. Solo después del paso 5 un desajuste vuelve a
+producir 401.
