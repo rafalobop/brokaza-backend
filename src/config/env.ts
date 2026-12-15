@@ -35,6 +35,9 @@ export interface Config {
   adminAppUrl?: string;
   metricsRateLimitMax: number;
   metricsRateLimitWindowMs: number;
+  trustedProxyHops: number;
+  magicLinkGlobalRateLimitMax: number;
+  magicLinkGlobalRateLimitWindowMs: number;
   excelParsePoolSize: number;
   excelParseTimeoutMs: number;
   excelMaxRows: number;
@@ -146,6 +149,18 @@ export function validateConfig(): Config {
   // da margen para varias pestañas/instancias del mismo admin sin abrir la puerta a scraping.
   const metricsRateLimitMax = parseInt(cleanEnvVar(process.env.METRICS_RATE_LIMIT_MAX) || '30', 10);
   const metricsRateLimitWindowMs = parseInt(cleanEnvVar(process.env.METRICS_RATE_LIMIT_WINDOW_MS) || '60000', 10);
+  // Cuántos proxies propios agregan una entrada a X-Forwarded-For antes de llegar a Express (ver
+  // utils/clientIp.ts). 0 = comportamiento histórico (primera entrada, falsificable por el cliente):
+  // se deja así por default hasta calibrar el valor real de producción, porque uno MENOR al real
+  // haría que todos los usuarios compartan el cupo de rate limit de la IP de un proxy.
+  const trustedProxyHops = Math.max(0, parseInt(cleanEnvVar(process.env.TRUSTED_PROXY_HOPS) || '0', 10) || 0);
+  // Tope GLOBAL (todas las IPs y emails juntos, distribuido en Postgres) de magic links enviados
+  // por ventana. Los límites por IP y por email de authRoutes.ts no frenan a alguien que rota IPs
+  // (X-Forwarded-For falsificado) y emails distintos para usar el endpoint como cañón de envío de
+  // mails vía Resend (cuota + reputación del dominio remitente). 100 cada 10 min sobra para el
+  // volumen real de logins de la beta; si se alcanza, se loguea como error para que salte la alerta.
+  const magicLinkGlobalRateLimitMax = parseInt(cleanEnvVar(process.env.MAGIC_LINK_GLOBAL_RATE_LIMIT_MAX) || '100', 10);
+  const magicLinkGlobalRateLimitWindowMs = parseInt(cleanEnvVar(process.env.MAGIC_LINK_GLOBAL_RATE_LIMIT_WINDOW_MS) || '600000', 10);
   // KAN-137: cantidad de worker threads persistentes que parsean Excels subidos (xlsx.read +
   // resolución de columnas, ver excelParsePool.ts) sin bloquear el event loop del proceso
   // principal. Default 2: la instancia real de Railway tiene 2 vCPU / 1GB de RAM compartidos con
@@ -272,6 +287,9 @@ export function validateConfig(): Config {
     adminAppUrl,
     metricsRateLimitMax,
     metricsRateLimitWindowMs,
+    trustedProxyHops,
+    magicLinkGlobalRateLimitMax,
+    magicLinkGlobalRateLimitWindowMs,
     excelParsePoolSize,
     excelParseTimeoutMs,
     excelMaxRows,
