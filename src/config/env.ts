@@ -10,7 +10,6 @@ export interface Config {
   openaiApiKey?: string;
   supabaseUrl?: string;
   supabaseServiceRoleKey?: string;
-  supabaseJwtSecret: string;
   supabaseAnonKey: string;
   vapidPublicKey: string;
   vapidPrivateKey: string;
@@ -68,7 +67,6 @@ export function validateConfig(): Config {
   const openaiApiKey = cleanEnvVar(process.env.OPENAI_API_KEY);
   const supabaseUrl = cleanEnvVar(process.env.SUPABASE_URL);
   const supabaseServiceRoleKey = cleanEnvVar(process.env.SUPABASE_SERVICE_ROLE_KEY);
-  const supabaseJwtSecret = cleanEnvVar(process.env.SUPABASE_JWT_SECRET);
   const supabaseAnonKey = cleanEnvVar(process.env.SUPABASE_ANON_KEY);
   const vapidPublicKey = cleanEnvVar(process.env.VAPID_PUBLIC_KEY);
   const vapidPrivateKey = cleanEnvVar(process.env.VAPID_PRIVATE_KEY);
@@ -230,10 +228,6 @@ export function validateConfig(): Config {
     throw new Error('Falta la variable de entorno GEMINI_API_KEY. Por favor, configúrala en el archivo .env.');
   }
 
-  if (!supabaseJwtSecret) {
-    throw new Error('Falta la variable de entorno SUPABASE_JWT_SECRET. Por favor, configúrala en el archivo .env.');
-  }
-
   if (!supabaseAnonKey) {
     throw new Error('Falta la variable de entorno SUPABASE_ANON_KEY. Por favor, configúrala en el archivo .env.');
   }
@@ -265,7 +259,6 @@ export function validateConfig(): Config {
     openaiApiKey,
     supabaseUrl,
     supabaseServiceRoleKey,
-    supabaseJwtSecret,
     supabaseAnonKey,
     vapidPublicKey,
     vapidPrivateKey,

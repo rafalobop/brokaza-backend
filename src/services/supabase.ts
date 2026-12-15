@@ -1,7 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { config } from '../config/env';
 import ws from 'ws';
-import jwt from 'jsonwebtoken';
 import type { Database } from '../types/database.types';
 
 // KAN-139: `SupabaseClient<Database>` en vez del genérico sin tipar — con esto, cada
@@ -56,24 +55,10 @@ export const supabase: TypedSupabaseClient = config.missingSupabaseCredentials.l
       }
     );
 
-/**
- * Genera un token JWT firmado con el secreto del proyecto para uso de RLS.
- */
-export function generateTenantToken(tenantId: string, sessionToken: string): string {
-  const payload = {
-    role: 'authenticated',
-    sub: tenantId,
-    session_token: sessionToken,
-    iss: 'supabase',
-    aud: 'authenticated'
-  };
-  return jwt.sign(payload, config.supabaseJwtSecret, { expiresIn: '7d' });
-}
-
 // KAN-123: caché de clientes Supabase por token de Tenant, con TTL — el comentario original de
 // esta caché ("para evitar fugas de memoria") no se sostenía en la práctica: un token que pasa
 // una sola vez por acá (login, o una sesión que nunca vuelve a pollear) quedaba en el Map para
-// siempre, sin importar que el token real expire a los 7 días (ver generateTenantToken). Con
+// siempre, sin importar que el token real expire. Con
 // tráfico real y logins repetidos, el proceso crecía sin límite hasta el próximo reinicio.
 interface TenantClientCacheEntry {
   client: TypedSupabaseClient;

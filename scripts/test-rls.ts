@@ -11,7 +11,8 @@
 // (el mismo mecanismo que ahora usa tenantAuthMiddleware en producción) y limpia todo al
 // final, corra como corra el resultado de los checks.
 
-import { generateTenantToken, getTenantClient, supabase } from '../src/services/supabase';
+import { getTenantClient, supabase } from '../src/services/supabase';
+import { signInTestUser } from './utils/testSession';
 import { randomUUID } from 'crypto';
 import { assertDevOnly } from './utils/devOnlyGuard';
 
@@ -64,19 +65,18 @@ async function runRlsTest() {
   const tenantBId = await createTestTenant('b');
   console.log(`[TEST] Tenant A: ${tenantAId} | Tenant B: ${tenantBId}`);
 
-  // Mismo mecanismo que src/services/supabase.ts#getTenantClient usa en producción
-  // (tenantAuthMiddleware, KAN-63): anon key + JWT del usuario como Bearer. generateTenantToken
-  // firma un JWT válido para PostgREST con el mismo secreto de proyecto que un access_token real
-  // de Supabase Auth usaría — no hace falta un login real por magic link para probar RLS.
-  const tokenA = generateTenantToken(tenantAId, 'rls-test-session-a');
-  const tokenB = generateTenantToken(tenantBId, 'rls-test-session-b');
-  const clientA = getTenantClient(tokenA);
-  const clientB = getTenantClient(tokenB);
-
   let propIdA = '';
   let propIdB = '';
 
   try {
+    // Mismo mecanismo que src/services/supabase.ts#getTenantClient usa en producción
+    // (tenantAuthMiddleware, KAN-63): anon key + access_token real de Supabase Auth como Bearer
+    // (ver scripts/utils/testSession.ts: magic link generado por Admin API y canjeado con verifyOtp).
+    const tokenA = await signInTestUser(tenantAId);
+    const tokenB = await signInTestUser(tenantBId);
+    const clientA = getTenantClient(tokenA);
+    const clientB = getTenantClient(tokenB);
+
     // --- PROPERTIES ---
     console.log('\n[TEST] properties: insertando propiedad propia con Cliente A (debe funcionar)...');
     propIdA = randomUUID();
