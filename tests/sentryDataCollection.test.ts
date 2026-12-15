@@ -57,3 +57,9 @@ test('sentryDataCollection (KAN-126) las constantes de metadata no están vacía
   assert.ok(SENSITIVE_COOKIE_NAMES.length > 0, 'SENSITIVE_COOKIE_NAMES no debe quedar vacía.');
   assert.ok(SENSITIVE_HEADER_NAMES.length > 0, 'SENSITIVE_HEADER_NAMES no debe quedar vacía.');
 });
+
+test('sesión con refresh_token: la cookie brokaza_refresh y el Set-Cookie de las respuestas no van a Sentry', () => {
+  const config = buildSentryDataCollectionConfig();
+  assert.ok(config.cookies.deny.includes('brokaza_refresh'), 'brokaza_refresh (refresh_token del tenant) debe estar excluida.');
+  assert.ok(config.httpHeaders.response.deny.includes('set-cookie'), 'Set-Cookie lleva access/refresh token en login y renovación.');
+});

@@ -6,25 +6,21 @@ import { withTimeout } from '../utils/withTimeout';
 import { getClientIp, parseForwardedFor } from '../utils/clientIp';
 import { clearCachedSession } from '../middleware/tenantAuth';
 import { sendMagicLinkEmail } from '../services/notifier-email';
+import {
+  SESSION_COOKIE, REFRESH_COOKIE, authenticateTenantSession, setSessionCookies, clearSessionCookies, revokeTenantSession
+} from '../services/tenantSession';
 
 export async function getSession(req: express.Request, res: express.Response) {
-  const token = req.cookies?.brokaza_session;
-  if (!token) return res.json({ authenticated: false });
   try {
-    const { data: { user }, error }: any = await withTimeout(
-      supabase.auth.getUser(token), 10_000, 'Supabase getUser (session)'
-    );
-    if (error?.name === 'AuthRetryableFetchError') {
+    // authenticateTenantSession renueva la sesión con el refresh_token si el access_token venció
+    // (y deja las cookies nuevas escritas) — el usuario que vuelve después de horas sigue logueado.
+    const result = await authenticateTenantSession(req, res);
+    if (result.status === 'unavailable') {
       // No desloguear al usuario por un fallo transitorio de red/TLS hacia Supabase.
-      logger.error({ supabaseError: error.message, cause: error.cause }, '[AUTH] No se pudo conectar con Supabase al chequear /session');
       return res.status(503).json({ authenticated: false, error: 'No pudimos conectar con el servidor de autenticación.' });
     }
-    if (error || !user) {
-      logger.warn({ supabaseError: error?.message }, '[AUTH] Sesión inválida o expirada al chequear /session');
-      res.clearCookie('brokaza_session');
-      return res.json({ authenticated: false });
-    }
-    res.json({ authenticated: true, tenant: { id: user.id, email: user.email } });
+    if (result.status === 'unauthenticated') return res.json({ authenticated: false });
+    res.json({ authenticated: true, tenant: { id: result.userId, email: result.email } });
   } catch (err: any) {
     logger.error({ err: err.message }, '[AUTH] Error inesperado al verificar sesión');
     res.status(500).json({ authenticated: false, error: 'Error interno al verificar la sesión.' });
@@ -89,7 +85,9 @@ export async function requestMagicLink(req: express.Request, res: express.Respon
 }
 
 export async function exchangeToken(req: express.Request, res: express.Response) {
-  const { access_token } = req.body;
+  // refresh_token es opcional para no romper un frontend viejo durante el deploy: sin él la sesión
+  // funciona como antes (dura lo que el JWT) en vez de renovarse sola.
+  const { access_token, refresh_token } = req.body;
   if (!access_token) return res.status(400).json({ error: 'Token requerido.' });
   try {
     const { data: { user }, error }: any = await withTimeout(
@@ -117,12 +115,7 @@ export async function exchangeToken(req: express.Request, res: express.Response)
     if (profileError) {
       logger.error({ tenantId: user.id, err: profileError.message }, '[AUTH] Error al crear/actualizar perfil');
     }
-    res.cookie('brokaza_session', access_token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax' as const,
-      maxAge: 7 * 24 * 60 * 60 * 1000
-    });
+    setSessionCookies(res, access_token, typeof refresh_token === 'string' ? refresh_token : null);
     logger.info({ tenantId: user.id, email: user.email }, '[AUTH] Sesión establecida vía magic link');
     res.json({ authenticated: true, tenant: { id: user.id, email: user.email } });
   } catch (err: any) {
@@ -131,9 +124,11 @@ export async function exchangeToken(req: express.Request, res: express.Response)
   }
 }
 
-export function logout(req: express.Request, res: express.Response) {
-  const token = req.cookies?.brokaza_session;
+export async function logout(req: express.Request, res: express.Response) {
+  const token: string | undefined = req.cookies?.[SESSION_COOKIE];
+  const refreshToken: string | undefined = req.cookies?.[REFRESH_COOKIE];
   if (token) clearCachedSession(token);
-  res.clearCookie('brokaza_session');
+  await revokeTenantSession(token, refreshToken);
+  clearSessionCookies(res);
   res.json({ success: true });
 }

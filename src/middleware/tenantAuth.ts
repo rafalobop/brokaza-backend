@@ -1,7 +1,7 @@
 import * as express from 'express';
 import { supabase, getTenantClient } from '../services/supabase';
 import { logger } from '../services/logger';
-import { withTimeout } from '../utils/withTimeout';
+import { SESSION_COOKIE, REFRESH_COOKIE, authenticateTenantSession } from '../services/tenantSession';
 
 // Cache en memoria de sesiones ya validadas contra Supabase. El dashboard pollea /api/status,
 // /api/matches y /api/catalog cada 1.5-5s; sin este cache, cada poll disparaba una llamada de red
@@ -18,6 +18,23 @@ function getCachedSession(token: string) {
     return null;
   }
   return entry;
+}
+
+// El cache nunca sobrevive al vencimiento del propio JWT: si lo hiciera, durante hasta 30s se
+// usaría un access_token ya vencido contra PostgREST (401 de la base) en vez de renovar la sesión.
+function sessionCacheExpiry(accessToken: string): number {
+  const ttl = Date.now() + SESSION_CACHE_TTL_MS;
+  const expMs = jwtExpiryMs(accessToken);
+  return expMs === null ? ttl : Math.min(ttl, expMs - 5_000);
+}
+
+function jwtExpiryMs(token: string): number | null {
+  try {
+    const payload = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'));
+    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
 }
 
 export function clearCachedSession(token: string) {
@@ -70,8 +87,8 @@ export function __setCachedSessionForTests(token: string, tenantId: string, acto
 }
 
 export async function tenantAuthMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const token = req.cookies?.brokaza_session;
-  if (!token) {
+  const token: string | undefined = req.cookies?.[SESSION_COOKIE];
+  if (!token && !req.cookies?.[REFRESH_COOKIE]) {
     return res.status(401).json({ error: 'No autenticado.' });
   }
 
@@ -90,8 +107,8 @@ export async function tenantAuthMiddleware(req: express.Request, res: express.Re
   // 2026-09-04.sql`) es quien lo autoriza contra Postgres. `req.actorId` es el auth.uid() real,
   // sin resolver — úsalo en vez de `tenantId` en cualquier lugar donde importe la identidad real
   // del que está logueado (perfil propio, panel de administración de agencia).
-  const cached = getCachedSession(token);
-  if (cached) {
+  const cached = token ? getCachedSession(token) : null;
+  if (token && cached) {
     req.actorId = cached.actorId;
     req.tenantId = cached.tenantId;
     req.supabaseClient = getTenantClient(token);
@@ -99,27 +116,26 @@ export async function tenantAuthMiddleware(req: express.Request, res: express.Re
   }
 
   try {
-    const { data: { user }, error }: any = await withTimeout(
-      supabase.auth.getUser(token), 10_000, 'Supabase getUser (tenantAuthMiddleware)'
-    );
-    if (error?.name === 'AuthRetryableFetchError') {
+    // Valida el access_token y, si venció, renueva la sesión con el refresh_token (escribe las
+    // cookies nuevas en la respuesta). La request sigue con el access_token nuevo: el usuario no
+    // ve el vencimiento.
+    const session = await authenticateTenantSession(req, res);
+    if (session.status === 'unavailable') {
       // Fallo transitorio de red/TLS hacia Supabase: no invalidamos la sesión del tenant por esto,
       // sólo devolvemos 503 para que el cliente reintente en el próximo poll.
-      logger.error({ supabaseError: error.message, cause: error.cause }, '[AUTH] No se pudo conectar con Supabase al validar sesión de tenant');
       return res.status(503).json({ error: 'No pudimos conectar con el servidor de autenticación.' });
     }
-    if (error || !user) {
-      logger.warn({ supabaseError: error?.message }, '[AUTH] Sesión inválida o expirada en tenantAuthMiddleware');
-      clearCachedSession(token);
-      res.clearCookie('brokaza_session');
+    if (session.status === 'unauthenticated') {
+      if (token) clearCachedSession(token);
       return res.status(401).json({ error: 'Sesión inválida o expirada.' });
     }
-    const actorId = user.id;
+    if (token && session.refreshed) clearCachedSession(token);
+    const actorId = session.userId;
     const tenantId = await resolveEffectiveTenantId(actorId);
-    sessionCache.set(token, { actorId, tenantId, expiresAt: Date.now() + SESSION_CACHE_TTL_MS });
+    sessionCache.set(session.accessToken, { actorId, tenantId, expiresAt: sessionCacheExpiry(session.accessToken) });
     req.actorId = actorId;
     req.tenantId = tenantId;
-    req.supabaseClient = getTenantClient(token);
+    req.supabaseClient = getTenantClient(session.accessToken);
     next();
   } catch (err: any) {
     logger.error({ err: err.message }, '[AUTH] Error inesperado en tenantAuthMiddleware (posible timeout de red hacia Supabase)');

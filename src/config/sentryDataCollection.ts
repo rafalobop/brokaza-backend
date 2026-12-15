@@ -7,6 +7,7 @@
 /** Cookies de sesión/acceso — ver src/index.ts y src/adminAuth.ts#ADMIN_SESSION_COOKIE. */
 export const SENSITIVE_COOKIE_NAMES = [
   'brokaza_session', // sesión de tenant: access_token de Supabase en texto plano
+  'brokaza_refresh', // sesión de tenant: refresh_token de Supabase (renueva brokaza_session)
   'brokaza_admin_session', // sesión de admin: idem, panel admin
   'brokaza_access' // access gate pre-lanzamiento: token HMAC del código de acceso privado
 ];
@@ -46,7 +47,10 @@ export function buildSentryDataCollectionConfig(): SentryDataCollectionOptions {
     cookies: { deny: [...SENSITIVE_COOKIE_NAMES] },
     httpHeaders: {
       request: { deny: [...SENSITIVE_HEADER_NAMES] },
-      response: { deny: [...SENSITIVE_HEADER_NAMES] }
+      // `set-cookie`: las respuestas de login/renovación de sesión llevan el access_token y el
+      // refresh_token en el header Set-Cookie — sin esto, un error capturado en esas respuestas
+      // mandaba los tokens a Sentry.
+      response: { deny: [...SENSITIVE_HEADER_NAMES, 'set-cookie'] }
     }
   };
 }

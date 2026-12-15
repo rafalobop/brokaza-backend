@@ -16,6 +16,8 @@ export interface Config {
   vapidPrivateKey: string;
   vapidEmail: string;
   appUrl: string;
+  /** Días que dura la sesión de tenant sin usar la app (cookies de sesión + refresh_token). */
+  sessionMaxAgeDays: number;
   resendApiKey: string;
   notificationIntervalMinutes: number;
   freeTextExtractionEnabled: boolean;
@@ -72,6 +74,7 @@ export function validateConfig(): Config {
   const vapidPrivateKey = cleanEnvVar(process.env.VAPID_PRIVATE_KEY);
   const vapidEmail = cleanEnvVar(process.env.VAPID_EMAIL) || 'mailto:info@brokaza.com';
   const appUrl = cleanEnvVar(process.env.APP_URL) || 'http://localhost:3000';
+  const sessionMaxAgeDays = Math.max(1, parseInt(cleanEnvVar(process.env.SESSION_MAX_AGE_DAYS) || '30', 10) || 30);
   // SENDER_API_KEY es la API key de Resend (nombre histórico de la variable en .env)
   const resendApiKey = cleanEnvVar(process.env.SENDER_API_KEY);
   const notificationIntervalMinutes = parseInt(cleanEnvVar(process.env.NOTIFICATION_INTERVAL_MINUTES) || '20', 10);
@@ -268,6 +271,7 @@ export function validateConfig(): Config {
     vapidPrivateKey,
     vapidEmail,
     appUrl,
+    sessionMaxAgeDays,
     resendApiKey,
     notificationIntervalMinutes,
     freeTextExtractionEnabled,
