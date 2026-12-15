@@ -173,7 +173,7 @@ Copiá `.env.example` a `.env`. Variables requeridas (sin default, el arranque f
 
 - `GEMINI_API_KEY`
 - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, `SUPABASE_JWT_SECRET`
-- `INTERNAL_WEBHOOK_SECRET` — secreto de `POST /internal/property-match-check`, llamado por un trigger de Postgres
+- `INTERNAL_WEBHOOK_SECRET` — secreto de `POST /internal/property-match-check`, llamado por un trigger de Postgres. Para rotarlo sin perder avisos: [`docs/RUNBOOK.md`](docs/RUNBOOK.md#4-rotación-del-secreto-del-webhook-interno-sin-corte) (sección 4) (`INTERNAL_WEBHOOK_SECRET_PREVIOUS`, opcional)
 - `SENDER_API_KEY` (Resend) — el magic link (login de tenant y admin) se manda por acá, sin esto nadie puede loguearse
 - `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`: claves del protocolo Web Push (`src/services/webPush.ts`). Generalas con:
   ```

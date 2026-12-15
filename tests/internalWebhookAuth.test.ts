@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { isValidInternalWebhookSecret } from '../src/utils/internalWebhookAuth';
+import { isValidInternalWebhookSecret, matchInternalWebhookSecret } from '../src/utils/internalWebhookAuth';
 
 const SECRET = 'a-very-secret-value-1234567890';
 
@@ -30,4 +30,26 @@ test('isValidInternalWebhookSecret - false cuando el secreto esperado está vac�
 
 test('isValidInternalWebhookSecret - false cuando ambos son el string vacío', () => {
   assert.strictEqual(isValidInternalWebhookSecret('', ''), false);
+});
+
+const PREVIOUS = 'the-previous-secret-value-0987654321';
+
+test('matchInternalWebhookSecret - "current" cuando coincide el secreto actual', () => {
+  assert.strictEqual(matchInternalWebhookSecret(SECRET, SECRET, PREVIOUS), 'current');
+});
+
+test('matchInternalWebhookSecret - "previous" cuando coincide el secreto anterior (rotación en curso)', () => {
+  assert.strictEqual(matchInternalWebhookSecret(PREVIOUS, SECRET, PREVIOUS), 'previous');
+});
+
+test('matchInternalWebhookSecret - null cuando no coincide ninguno', () => {
+  assert.strictEqual(matchInternalWebhookSecret('otro-valor-cualquiera-123456', SECRET, PREVIOUS), null);
+});
+
+test('matchInternalWebhookSecret - sin secreto anterior configurado, el viejo ya no entra', () => {
+  assert.strictEqual(matchInternalWebhookSecret(PREVIOUS, SECRET, null), null);
+});
+
+test('matchInternalWebhookSecret - header ausente nunca coincide, aunque haya secreto anterior', () => {
+  assert.strictEqual(matchInternalWebhookSecret(undefined, SECRET, PREVIOUS), null);
 });
