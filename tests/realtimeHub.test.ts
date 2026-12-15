@@ -48,6 +48,32 @@ function fakeIncomingMessage(cookieHeader?: string) {
   return { headers: { cookie: cookieHeader } } as any;
 }
 
+// Resolver de scope de agencia sin red: un dueño (o usuario sin agencia) es su propio scope.
+const ownScope = async (actorId: string) => actorId;
+
+test('initRealtimeHub - un colaborador queda registrado bajo el scope de su agencia y recibe sus eventos', async () => {
+  const wss = initRealtimeHub(
+    fakeHttpServer(),
+    async () => ({ data: { user: { id: 'colaborador-1' } }, error: null }),
+    async (actorId) => (actorId === 'colaborador-1' ? 'duenio-agencia' : actorId)
+  );
+  const socket = makeFakeSocket();
+
+  wss.emit('connection', socket, fakeIncomingMessage('brokaza_session=token-colaborador'));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  try {
+    // Los broadcasts se emiten con el tenant_id de los datos (= el dueño de la agencia).
+    broadcastMatchCountChanged(['duenio-agencia']);
+    assert.strictEqual(socket.sent.length, 1, 'El colaborador debe recibir los eventos de su agencia.');
+
+    broadcastMatchCountChanged(['colaborador-1']);
+    assert.strictEqual(socket.sent.length, 1, 'No se registra bajo su user.id crudo.');
+  } finally {
+    socket.emit('close');
+  }
+});
+
 test('broadcastMatchCountChanged (KAN-88) - manda el evento solo a los sockets del tenant indicado', () => {
   const socketA = makeFakeSocket();
   const socketB = makeFakeSocket();
@@ -147,7 +173,7 @@ test('initRealtimeHub (KAN-88) - autentica con la cookie de sesión y registra e
   const wss = initRealtimeHub(fakeHttpServer(), async (token: string) => {
     if (token === 'token-valido') return { data: { user: { id: 'tenant-real' } }, error: null };
     return { data: { user: null }, error: { message: 'inválido' } };
-  });
+  }, ownScope);
 
   const socket = makeFakeSocket();
   const before = connectedTenantCount();
@@ -190,7 +216,7 @@ test('initRealtimeHub (KAN-88) - rechaza la conexión con una sesión inválida/
 });
 
 test('initRealtimeHub (KAN-128) - marca isAlive=true al conectar y lo revalida al recibir un pong', async () => {
-  const wss = initRealtimeHub(fakeHttpServer(), async () => ({ data: { user: { id: 'tenant-heartbeat' } }, error: null }));
+  const wss = initRealtimeHub(fakeHttpServer(), async () => ({ data: { user: { id: 'tenant-heartbeat' } }, error: null }), ownScope);
   const socket = makeFakeSocket();
 
   wss.emit('connection', socket, fakeIncomingMessage('brokaza_session=token-valido'));

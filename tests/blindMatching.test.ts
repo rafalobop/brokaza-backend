@@ -8,7 +8,9 @@ import {
   findMatchingActiveSearchesForProperty,
   ActiveSearchCandidate,
   MAX_CROSS_TENANT_MATCHES,
-  MAX_QUERY_ROWS
+  MAX_QUERY_ROWS,
+  MAX_CANDIDATE_ROWS,
+  buildBudgetPrefilter
 } from '../src/services/blindMatching';
 import { SearchIntent, ZoneIntentRequest } from '../src/ai';
 import { Property } from '../src/services/excel';
@@ -245,13 +247,21 @@ function makeCrossTenantMockClient(options: {
 // sin .single()).
 function makePropertiesOnlyMockClient(options: { rows?: any[]; error?: any } = {}) {
   const calls: { method: string; args: any[] }[] = [];
+  // `.range(from, to)` recorta las filas igual que PostgREST, para poder ejercitar la paginación.
+  let range: [number, number] | null = null;
   const builder: any = {
-    select: (...args: any[]) => { calls.push({ method: 'select', args }); return builder; },
+    select: (...args: any[]) => { calls.push({ method: 'select', args }); range = null; return builder; },
     neq: (...args: any[]) => { calls.push({ method: 'neq', args }); return builder; },
     eq: (...args: any[]) => { calls.push({ method: 'eq', args }); return builder; },
-    limit: (...args: any[]) => { calls.push({ method: 'limit', args }); return builder; },
-    then: (resolve: any, reject: any) =>
-      Promise.resolve({ data: options.rows ?? [], error: options.error ?? null }).then(resolve, reject)
+    gte: (...args: any[]) => { calls.push({ method: 'gte', args }); return builder; },
+    or: (...args: any[]) => { calls.push({ method: 'or', args }); return builder; },
+    order: (...args: any[]) => { calls.push({ method: 'order', args }); return builder; },
+    range: (from: number, to: number) => { calls.push({ method: 'range', args: [from, to] }); range = [from, to]; return builder; },
+    then: (resolve: any, reject: any) => {
+      const all = options.rows ?? [];
+      const data = range ? all.slice(range[0], range[1] + 1) : all;
+      return Promise.resolve({ data, error: options.error ?? null }).then(resolve, reject);
+    }
   };
   return {
     from: (table: string) => { calls.push({ method: 'from', args: [table] }); return builder; },
@@ -300,14 +310,60 @@ function makeMatchingRows(count: number) {
   }));
 }
 
-test('BlindMatching (KAN-133) - findCrossTenantMatches acota la query SQL con .limit(MAX_QUERY_ROWS), independiente de la paginación de resultados', async () => {
+test('BlindMatching - findCrossTenantMatches lee la cartera en páginas de MAX_QUERY_ROWS con orden estable', async () => {
   const mockClient = makePropertiesOnlyMockClient({ rows: [] });
 
   await findCrossTenantMatches('tenant-a', baseRequest(), undefined, mockClient as any);
 
-  const limitCall = mockClient.calls.find(c => c.method === 'limit');
-  assert.ok(limitCall, 'La query cross-tenant debe tener un .limit() explícito.');
-  assert.deepStrictEqual(limitCall!.args, [MAX_QUERY_ROWS]);
+  const rangeCall = mockClient.calls.find(c => c.method === 'range');
+  assert.deepStrictEqual(rangeCall!.args, [0, MAX_QUERY_ROWS - 1]);
+  const orderCall = mockClient.calls.find(c => c.method === 'order');
+  assert.deepStrictEqual(orderCall!.args, ['id', { ascending: true }]);
+});
+
+test('BlindMatching (regresión) - con más de MAX_QUERY_ROWS candidatos, no descarta en silencio los que quedan fuera de la primera página', async () => {
+  // Antes: .limit(500) sin ORDER BY — la propiedad 600 nunca se evaluaba.
+  const rows = makeMatchingRows(MAX_QUERY_ROWS + 120);
+  const mockClient = makePropertiesOnlyMockClient({ rows });
+
+  const result = await findCrossTenantMatches('tenant-a', baseRequest(), undefined, mockClient as any, { limit: 200, offset: MAX_QUERY_ROWS });
+
+  assert.strictEqual(result.length, 120, 'Los candidatos de la segunda página de SQL tienen que llegar al ranking.');
+  assert.strictEqual(mockClient.calls.filter(c => c.method === 'range').length, 2);
+});
+
+test('BlindMatching - corta la paginación al llegar a MAX_CANDIDATE_ROWS (tope de seguridad)', async () => {
+  const mockClient = makePropertiesOnlyMockClient({ rows: makeMatchingRows(MAX_CANDIDATE_ROWS + 50) });
+
+  await findCrossTenantMatches('tenant-a', baseRequest(), undefined, mockClient as any);
+
+  const ranges = mockClient.calls.filter(c => c.method === 'range').map(c => c.args);
+  assert.strictEqual(ranges.length, MAX_CANDIDATE_ROWS / MAX_QUERY_ROWS);
+  assert.deepStrictEqual(ranges[ranges.length - 1], [MAX_CANDIDATE_ROWS - MAX_QUERY_ROWS, MAX_CANDIDATE_ROWS - 1]);
+});
+
+test('BlindMatching - prefiltra dormitorios mínimos en SQL (espejo de BedroomsMatchingStrategy)', async () => {
+  const mockClient = makePropertiesOnlyMockClient({ rows: [] });
+
+  await findCrossTenantMatches('tenant-a', baseRequest({ bedrooms_min: 3 }), undefined, mockClient as any);
+
+  const gteCalls = mockClient.calls.filter(c => c.method === 'gte');
+  assert.deepStrictEqual(gteCalls.map(c => c.args), [['bedrooms', 3]]);
+});
+
+test('BlindMatching - buildBudgetPrefilter nunca es más estricto que BudgetMatchingStrategy', () => {
+  assert.strictEqual(buildBudgetPrefilter(baseRequest({ max_budget: null }), 1000), null);
+
+  const usd = buildBudgetPrefilter(baseRequest({ max_budget: 100000, currency: 'USD' }), 1000)!;
+  assert.match(usd, /^price\.lte\.0,/, 'Las propiedades sin precio (price <= 0) siempre pasan.');
+  const usdLimit = Number(/and\(currency\.eq\.USD,price\.lte\.([\d.]+)\)/.exec(usd)![1]);
+  const arsLimit = Number(/and\(currency\.eq\.ARS,price\.lte\.([\d.]+)\)/.exec(usd)![1]);
+  assert.ok(usdLimit >= 100000 * 1.05, 'El tope en USD cubre el 5% de margen del matcher.');
+  assert.ok(arsLimit >= 100000 * 1.05 * 1000, 'El tope en ARS convierte con la cotización.');
+  assert.match(usd, /currency\.neq\.USD,currency\.neq\.ARS/, 'Otras monedas se comparan sin convertir, como el matcher.');
+
+  const unknown = buildBudgetPrefilter(baseRequest({ max_budget: 100000, currency: 'desconocido' }), 1000)!;
+  assert.match(unknown, /^price\.lte\.0,price\.lte\.[\d.]+$/);
 });
 
 test('BlindMatching (KAN-133, regresión) - sin pagination explícita, devuelve como máximo MAX_CROSS_TENANT_MATCHES resultados (comportamiento previo a KAN-133)', async () => {

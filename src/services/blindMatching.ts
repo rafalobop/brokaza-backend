@@ -7,6 +7,7 @@ import { logger } from './logger';
 import { resolvePropertyZoneId, resolveMultipleNeighborhoodsByText } from './zonesService';
 import { withRetry } from '../utils/withRetry';
 import { fromPgVectorLiteral } from './embeddings';
+import { getDolarBlueRate } from './dolar';
 
 export interface CrossTenantMatch {
   tenant_id: string;
@@ -79,13 +80,66 @@ export function matchRequestAgainstProperties(
 // tests/blindMatching.test.ts) sin duplicar los valores como literales mágicos en el test.
 export const MAX_CROSS_TENANT_MATCHES = 50;
 
-// KAN-133: tope duro de filas leídas de `properties` en la query cross-tenant, ANTES de
-// filtrar/rankear en memoria vía checkMatch. Es independiente del límite de paginación de
-// resultados (MAX_CROSS_TENANT_MATCHES/pagination.limit) — protege contra traer la cartera
-// completa de todos los demás tenants en una sola query sin límite (el filtrado real de
-// zona/presupuesto/dormitorios/características ocurre después, en memoria, así que no se puede
-// reemplazar por un LIMIT ajustado al tamaño de página pedido).
+// Filas de `properties` leídas por página en la query cross-tenant (ver fetchCrossTenantCandidates).
+// Antes (KAN-133) era el tope TOTAL: se leían como mucho 500 filas sin ORDER BY y el resto se
+// descartaba en silencio — con más de 500 propiedades de otros tenants para una misma
+// operación/tipo, el matching ignoraba propiedades al azar sin avisar. Ahora se pagina hasta
+// agotar los candidatos (con orden estable por id), con el tope de seguridad de abajo.
 export const MAX_QUERY_ROWS = 500;
+
+// Tope de seguridad del total de candidatos leídos por búsqueda (memoria + resolución de zona de
+// cada uno). Con los prefiltros SQL de dormitorios/presupuesto, llegar acá significa un volumen de
+// inventario que ya pide mover el filtro de zona a SQL (properties.zone_id) — si pasa, se loguea
+// como warning en vez de truncar en silencio.
+export const MAX_CANDIDATE_ROWS = 5000;
+
+// Cuántas resoluciones de zona (1 RPC PostGIS por candidato) corren en paralelo. Antes era un
+// Promise.all sin límite sobre todos los candidatos (hasta 500 requests simultáneas a Supabase).
+export const ZONE_RESOLUTION_CONCURRENCY = 20;
+
+// Margen de los prefiltros SQL de presupuesto respecto del límite real de BudgetMatchingStrategy
+// (presupuesto + 5%). El prefiltro solo puede ser MÁS permisivo que el matcher, nunca más estricto:
+// el chequeo exacto (con la cotización del momento) lo sigue haciendo checkMatch en memoria.
+const BUDGET_PREFILTER_SAFETY = 1.02;
+
+/**
+ * Prefiltro SQL de presupuesto, espejo de BudgetMatchingStrategy (utils/matcher.ts): solo descarta
+ * filas que el matcher también descartaría. Se conservan siempre las propiedades sin precio
+ * (price <= 0: el matcher las deja pasar con aviso) y cualquier moneda que el matcher no convierte.
+ * Devuelve `null` si no hay presupuesto pedido (sin filtro). Las monedas son constantes y los
+ * números se generan acá — nada de input de usuario se interpola en el string de .or().
+ */
+export function buildBudgetPrefilter(request: SearchIntent, dolarRate: number): string | null {
+  if (request.max_budget === null || request.max_budget === undefined || !(request.max_budget > 0)) return null;
+  const limit = request.max_budget * 1.05 * BUDGET_PREFILTER_SAFETY;
+  const parts = ['price.lte.0'];
+
+  if (request.currency === 'USD' && dolarRate > 0) {
+    parts.push(`and(currency.eq.USD,price.lte.${limit})`);
+    parts.push(`and(currency.eq.ARS,price.lte.${limit * dolarRate})`);
+    parts.push(`and(currency.neq.USD,currency.neq.ARS,price.lte.${limit})`);
+  } else if (request.currency === 'ARS' && dolarRate > 0) {
+    parts.push(`and(currency.eq.ARS,price.lte.${limit})`);
+    parts.push(`and(currency.eq.USD,price.lte.${limit / dolarRate})`);
+    parts.push(`and(currency.neq.USD,currency.neq.ARS,price.lte.${limit})`);
+  } else {
+    // Moneda del pedido desconocida (o sin cotización): el matcher compara el número crudo.
+    parts.push(`price.lte.${limit}`);
+  }
+  return parts.join(',');
+}
+
+/** Corre `fn` sobre `items` con como mucho `concurrency` promesas en vuelo a la vez. */
+async function forEachWithConcurrency<T>(items: T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const item = items[next++];
+      await fn(item);
+    }
+  });
+  await Promise.all(workers);
+}
 
 // KAN-133: tope duro de tamaño de página, independiente de qué límite pida el caller — evita que
 // un `limit` desmedido (accidental o abusivo) fuerce a devolver de una todo lo que trajo la query.
@@ -130,14 +184,73 @@ function normalizePagination(pagination?: CrossTenantMatchesPagination): { limit
  * ningún llamador de findCrossTenantMatches pase uno.
  */
 async function stampNeighborhoodIds(candidates: TenantScopedProperty[]): Promise<void> {
-  await Promise.all(candidates.map(async ({ property }) => {
+  await forEachWithConcurrency(candidates, ZONE_RESOLUTION_CONCURRENCY, async ({ property }) => {
     try {
       property.neighborhood_id = await withRetry(() => resolvePropertyZoneId(property), { attempts: 3 });
     } catch (error: any) {
       logger.error({ error: error.message || error, address: property.address }, '[BLIND MATCHING] Error al resolver la zona de una propiedad candidata tras reintentos (se trata como zona desconocida)');
       property.neighborhood_id = null;
     }
-  }));
+  });
+}
+
+/**
+ * Lee TODOS los candidatos cross-tenant para un pedido (paginando de a MAX_QUERY_ROWS con orden
+ * estable por id, hasta MAX_CANDIDATE_ROWS), con los filtros que se pueden resolver en SQL sin
+ * cambiar el resultado del matcher: operación y tipo (KAN-79), dormitorios mínimos y presupuesto
+ * (prefiltro espejo de BudgetMatchingStrategy). Zona, country y features siguen en memoria.
+ */
+async function fetchCrossTenantCandidates(
+  client: SupabaseClient,
+  tenantId: string,
+  request: SearchIntent
+): Promise<any[]> {
+  const budgetFilter = buildBudgetPrefilter(request, getDolarBlueRate());
+  const rows: any[] = [];
+
+  for (let from = 0; from < MAX_CANDIDATE_ROWS; from += MAX_QUERY_ROWS) {
+    let query = client
+      .from('properties')
+      .select('*')
+      .neq('tenant_id', tenantId);
+
+    if (request.operation !== 'desconocido') {
+      query = query.eq('operation', request.operation);
+    }
+
+    // KAN-79: property_type es tan indexable como operation (columna con CHECK constraint, cubierta
+    // por idx_properties_meta_filters) — mismo criterio de escape que PropertyTypeMatchingStrategy
+    // (utils/matcher.ts): 'otro' en el pedido significa "cualquier tipo", no se filtra en SQL.
+    if (request.property_type !== 'otro') {
+      query = query.eq('property_type', request.property_type);
+    }
+
+    // BedroomsMatchingStrategy rechaza `property.bedrooms < bedrooms_min` (columna NOT NULL).
+    if (request.bedrooms_min !== null && request.bedrooms_min !== undefined) {
+      query = query.gte('bedrooms', request.bedrooms_min);
+    }
+
+    if (budgetFilter) {
+      query = query.or(budgetFilter);
+    }
+
+    const pageEnd = Math.min(from + MAX_QUERY_ROWS, MAX_CANDIDATE_ROWS) - 1;
+    const { data, error } = await query.order('id', { ascending: true }).range(from, pageEnd);
+    if (error) {
+      logger.error({ error: error.message, tenantId }, '[BLIND MATCHING] Error al leer cartera cross-tenant');
+      throw error;
+    }
+
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < pageEnd - from + 1) return rows;
+  }
+
+  logger.warn(
+    { tenantId, candidates: rows.length, cap: MAX_CANDIDATE_ROWS },
+    '[BLIND MATCHING] Se alcanzó el tope de candidatos cross-tenant — el resto de la cartera no se evaluó. Hora de mover el filtro de zona a SQL.'
+  );
+  return rows;
 }
 
 /**
@@ -165,33 +278,9 @@ export async function findCrossTenantMatches(
 ): Promise<CrossTenantMatch[]> {
   const { limit, offset } = normalizePagination(pagination);
 
-  let query = client
-    .from('properties')
-    .select('*')
-    .neq('tenant_id', tenantId)
-    .limit(MAX_QUERY_ROWS);
+  const data = await fetchCrossTenantCandidates(client, tenantId, request);
 
-  if (request.operation !== 'desconocido') {
-    query = query.eq('operation', request.operation);
-  }
-
-  // KAN-79: property_type es tan indexable como operation (columna con CHECK constraint, cubierta
-  // por idx_properties_meta_filters) — mismo criterio de escape que PropertyTypeMatchingStrategy
-  // (utils/matcher.ts): 'otro' en el pedido significa "cualquier tipo", no se filtra en SQL. El
-  // resto de las estrategias (zona, dormitorios, presupuesto, country, features) siguen
-  // filtrándose en memoria vía checkMatch — no son columnas directamente comparables (zona
-  // depende de un cómputo con PostGIS/alias, presupuesto de conversión de moneda, etc.).
-  if (request.property_type !== 'otro') {
-    query = query.eq('property_type', request.property_type);
-  }
-
-  const { data, error } = await query;
-  if (error) {
-    logger.error({ error: error.message, tenantId }, '[BLIND MATCHING] Error al leer cartera cross-tenant');
-    throw error;
-  }
-
-  const candidates: TenantScopedProperty[] = (data || []).map((row: any) => ({
+  const candidates: TenantScopedProperty[] = data.map((row: any) => ({
     tenant_id: row.tenant_id,
     property: mapDbRowToProperty(row)
   }));
